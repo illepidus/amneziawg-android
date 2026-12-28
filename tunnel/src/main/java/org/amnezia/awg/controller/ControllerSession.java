@@ -34,7 +34,8 @@ public final class ControllerSession implements AutoCloseable {
 
     private final Map<Peer, Poll> polls = new LinkedHashMap<>();
     private final ScheduledThreadPoolExecutor tasks;
-    private boolean closed;
+    private boolean started;
+    private volatile boolean closed;
 
     public ControllerSession(final Context context, final Config config) {
         this(config, () -> new ControllerClient(context.getSystemService(ConnectivityManager.class)));
@@ -63,8 +64,10 @@ public final class ControllerSession implements AutoCloseable {
     }
 
     public synchronized void start(final Updater updater) {
-        if (!closed)
-            polls.values().forEach(poll -> poll.schedule(updater, poll.applied == null ? 0 : poll.interval));
+        if (closed || started)
+            return;
+        started = true;
+        polls.values().forEach(poll -> poll.schedule(updater, poll.applied == null ? 0 : poll.interval));
     }
 
     @Override public synchronized void close() {
@@ -83,7 +86,7 @@ public final class ControllerSession implements AutoCloseable {
         private final Client client;
         private final InetEndpoint original;
         @Nullable private InetEndpoint applied;
-        private long interval = 15000;
+        long interval = 15000;
 
         Poll(final Peer peer, final Client client) {
             this.peer = peer;
@@ -93,10 +96,12 @@ public final class ControllerSession implements AutoCloseable {
 
         InetEndpoint desired() {
             try {
+                final long begin = System.nanoTime();
                 LOG.fine("Requesting controller configuration");
                 final ControllerResponse response = client.request(peer.getController().get());
                 interval = response.interval;
-                LOG.fine("Next poll in " + interval + " ms");
+                LOG.fine("Response in " + TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - begin)
+                        + " ms, next poll in " + interval + " ms");
                 return response.endpoint == null ? original : response.endpoint;
             } catch (final Exception failure) {
                 final Throwable cause = failure instanceof ExecutionException ? failure.getCause() : failure;
@@ -135,7 +140,7 @@ public final class ControllerSession implements AutoCloseable {
 
         void refresh(final Updater updater) {
             final InetEndpoint target = desired();
-            if (target.equals(applied) || Thread.currentThread().isInterrupted())
+            if (closed || target.equals(applied) || Thread.currentThread().isInterrupted())
                 return;
             try {
                 final InetEndpoint numeric = client.resolve(target);

@@ -360,7 +360,6 @@ public final class GoBackend implements Backend {
                 return;
             }
 
-
             final ControllerSession session = new ControllerSession(context, config);
             try {
                 activate(tunnel, config, service, session, session.prepare(config));

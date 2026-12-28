@@ -17,7 +17,8 @@ import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
@@ -27,7 +28,8 @@ import javax.net.ssl.HttpsURLConnection;
 final class ControllerClient implements ControllerSession.Client {
     private static final int TIMEOUT = 3000;
     private final ConnectivityManager connectivity;
-    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService worker = new ThreadPoolExecutor(1, 1, 0,
+            TimeUnit.MILLISECONDS, new SynchronousQueue<>());
     private volatile HttpsURLConnection active;
 
     ControllerClient(final ConnectivityManager connectivity) {
