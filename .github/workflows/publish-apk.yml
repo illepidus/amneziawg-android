@@ -1,0 +1,43 @@
+name: Publish signed APK
+
+on:
+  workflow_run:
+    workflows: ["Android build (signed APK / signed AAB / debug APK)"]
+    types: [completed]
+    branches: [master]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    # build.yml accepts a separate checkout ref. Only publish the default master build.
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.display_title == 'Android • release_apk • master'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD_ID: ${{ github.event.workflow_run.id }}
+      BUILD_SHA: ${{ github.event.workflow_run.head_sha }}
+      BUILD_NUMBER: ${{ github.event.workflow_run.run_number }}
+      ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+    steps:
+      - name: Publish AmneziaWG.apk
+        run: |
+          set -euo pipefail
+          gh run download "$BUILD_ID" --name release-apk --dir signed
+          mv signed/ui-release.apk AmneziaWG.apk
+          # Never move latest back to a build superseded by a newer commit.
+          master_sha=$(gh api "repos/$GH_REPO/commits/master" --jq .sha)
+          if [[ "$master_sha" != "$BUILD_SHA" ]]; then
+            echo "master changed during the build. Skipping publication."
+            exit 0
+          fi
+          gh release create "apk-$BUILD_ID-$ATTEMPT" AmneziaWG.apk \
+            --target "$BUILD_SHA" --latest \
+            --title "AmneziaWG · build $BUILD_NUMBER.$ATTEMPT" \
+            --notes "Signed release APK from https://github.com/$GH_REPO/actions/runs/$BUILD_ID"
