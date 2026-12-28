@@ -47,7 +47,7 @@ public final class GoBackend implements Backend {
     private static final int DNS_RESOLUTION_RETRIES = 10;
     private static final String TAG = "AmneziaWG/GoBackend";
     @Nullable private static AlwaysOnCallback alwaysOnCallback;
-    private static GhettoCompletableFuture<VpnService> vpnService = new GhettoCompletableFuture<>();
+    private static volatile GhettoCompletableFuture<VpnService> vpnService = new GhettoCompletableFuture<>();
     private final Context context;
     private final Object lifecycle = new Object();
     @Nullable private ControllerSession controller;
@@ -314,6 +314,7 @@ public final class GoBackend implements Backend {
         if (state == State.UP) {
             final Config originalConfig = currentConfig;
             final Tunnel originalTunnel = currentTunnel;
+            // Keep the service alive across replacement and rollback. stopSelf() is asynchronous.
             if (currentTunnel != null)
                 setStateInternal(currentTunnel, null, State.DOWN);
             try {
@@ -322,11 +323,21 @@ public final class GoBackend implements Backend {
                 if (originalTunnel != null)
                     setStateInternal(originalTunnel, originalConfig, State.UP);
                 throw e;
+            } finally {
+                if (currentTunnelHandle == -1)
+                    stopVpnService();
             }
         } else if (state == State.DOWN && tunnel == currentTunnel) {
             setStateInternal(tunnel, null, State.DOWN);
+            stopVpnService();
         }
         return getState(tunnel);
+    }
+
+    private static void stopVpnService() throws ExecutionException, InterruptedException {
+        try {
+            vpnService.get(0, TimeUnit.NANOSECONDS).stopSelf();
+        } catch (final TimeoutException ignored) { }
     }
 
     private void setStateInternal(final Tunnel tunnel, @Nullable final Config config, final State state)
@@ -340,21 +351,6 @@ public final class GoBackend implements Backend {
             if (VpnService.prepare(context) != null)
                 throw new BackendException(Reason.VPN_NOT_AUTHORIZED);
 
-            final VpnService service;
-            if (!vpnService.isDone()) {
-                Log.d(TAG, "Requesting to start VpnService");
-                context.startService(new Intent(context, VpnService.class));
-            }
-
-            try {
-                service = vpnService.get(2, TimeUnit.SECONDS);
-            } catch (final TimeoutException e) {
-                final Exception be = new BackendException(Reason.UNABLE_TO_START_VPN);
-                be.initCause(e);
-                throw be;
-            }
-            service.setOwner(this);
-
             if (currentTunnelHandle != -1) {
                 Log.w(TAG, "Tunnel already up");
                 return;
@@ -362,7 +358,8 @@ public final class GoBackend implements Backend {
 
             final ControllerSession session = new ControllerSession(context, config);
             try {
-                activate(tunnel, config, service, session, session.prepare(config));
+                final Config effective = session.prepare(config);
+                activate(tunnel, config, getVpnService(), session, effective);
             } catch (final Exception failure) {
                 session.close();
                 throw failure;
@@ -381,12 +378,28 @@ public final class GoBackend implements Backend {
                 currentConfig = null;
                 awgTurnOff(handleToClose);
             }
-            try {
-                vpnService.get(0, TimeUnit.NANOSECONDS).stopSelf();
-            } catch (final TimeoutException ignored) { }
         }
 
         tunnel.onStateChange(state);
+    }
+
+    private VpnService getVpnService() throws Exception {
+        final VpnService service;
+        if (!vpnService.isDone()) {
+            Log.d(TAG, "Requesting to start VpnService");
+            context.startService(new Intent(context, VpnService.class));
+        }
+
+        try {
+            service = vpnService.get(2, TimeUnit.SECONDS);
+        } catch (final TimeoutException e) {
+            Log.w(TAG, "Timed out waiting for VPN service");
+            final Exception be = new BackendException(Reason.UNABLE_TO_START_VPN);
+            be.initCause(e);
+            throw be;
+        }
+        service.setOwner(this);
+        return service;
     }
 
     private void activate(final Tunnel tunnel, final Config config, final VpnService service,
@@ -442,8 +455,10 @@ public final class GoBackend implements Backend {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
             service.setUnderlyingNetworks(null);
         synchronized (lifecycle) {
-            if (service.destroyed)
+            if (service.destroyed) {
+                Log.w(TAG, "VPN service destroyed before tunnel activation");
                 throw new BackendException(Reason.UNABLE_TO_START_VPN);
+            }
             builder.setBlocking(true);
             try (final ParcelFileDescriptor tun = builder.establish()) {
                 if (tun == null)
