@@ -161,10 +161,14 @@ public final class Config {
      * @return the {@code Config} represented as one [Interface] and zero or more [Peer] sections
      */
     public String toAwgQuickString() {
+        return toAwgQuickString(true);
+    }
+
+    public String toAwgQuickString(final boolean includeController) {
         final StringBuilder sb = new StringBuilder();
         sb.append("[Interface]\n").append(interfaze.toAwgQuickString());
         for (final Peer peer : peers)
-            sb.append("\n[Peer]\n").append(peer.toAwgQuickString());
+            sb.append("\n[Peer]\n").append(peer.toAwgQuickString(includeController));
         return sb.toString();
     }
 

@@ -16,6 +16,7 @@ import org.amnezia.awg.backend.BackendException.Reason;
 import org.amnezia.awg.backend.Tunnel.State;
 import org.amnezia.awg.util.SharedLibraryLoader;
 import org.amnezia.awg.config.Config;
+import org.amnezia.awg.controller.ControllerSession;
 import org.amnezia.awg.config.InetEndpoint;
 import org.amnezia.awg.config.InetNetwork;
 import org.amnezia.awg.config.Peer;
@@ -48,6 +49,15 @@ public final class GoBackend implements Backend {
     @Nullable private static AlwaysOnCallback alwaysOnCallback;
     private static GhettoCompletableFuture<VpnService> vpnService = new GhettoCompletableFuture<>();
     private final Context context;
+    private final Object lifecycle = new Object();
+    @Nullable private ControllerSession controller;
+
+    private void stopController() {
+        if (controller != null) {
+            controller.close();
+            controller = null;
+        }
+    }
     @Nullable private Config currentConfig;
     @Nullable private Tunnel currentTunnel;
     private int currentTunnelHandle = -1;
@@ -294,7 +304,7 @@ public final class GoBackend implements Backend {
      * @throws Exception Exception raised while changing tunnel state.
      */
     @Override
-    public State setState(final Tunnel tunnel, State state, @Nullable final Config config) throws Exception {
+    public synchronized State setState(final Tunnel tunnel, State state, @Nullable final Config config) throws Exception {
         final State originalState = getState(tunnel);
 
         if (state == State.TOGGLE)
@@ -350,69 +360,90 @@ public final class GoBackend implements Backend {
                 return;
             }
 
-
-            dnsRetry: for (int i = 0; i < DNS_RESOLUTION_RETRIES; ++i) {
-                // Pre-resolve IPs so they're cached when building the userspace string
-                for (final Peer peer : config.getPeers()) {
-                    final InetEndpoint ep = peer.getEndpoint().orElse(null);
-                    if (ep == null)
-                        continue;
-                    if (ep.getResolved().orElse(null) == null) {
-                        if (i < DNS_RESOLUTION_RETRIES - 1) {
-                            Log.w(TAG, "DNS host \"" + ep.getHost() + "\" failed to resolve; trying again");
-                            Thread.sleep(1000);
-                            continue dnsRetry;
-                        } else
-                            throw new BackendException(Reason.DNS_RESOLUTION_FAILURE, ep.getHost());
-                    }
-                }
-                break;
+            final ControllerSession session = new ControllerSession(context, config);
+            try {
+                activate(tunnel, config, service, session, session.prepare(config));
+            } catch (final Exception failure) {
+                session.close();
+                throw failure;
             }
+        } else {
+            synchronized (lifecycle) {
+                if (currentTunnelHandle == -1) {
+                    Log.w(TAG, "Tunnel already down");
+                    return;
+                }
+                stopController();
+                stopStatusJob();
+                int handleToClose = currentTunnelHandle;
+                currentTunnel = null;
+                currentTunnelHandle = -1;
+                currentConfig = null;
+                awgTurnOff(handleToClose);
+            }
+            try {
+                vpnService.get(0, TimeUnit.NANOSECONDS).stopSelf();
+            } catch (final TimeoutException ignored) { }
+        }
 
-            // Build config
-            final String goConfig = config.toAwgUserspaceString();
+        tunnel.onStateChange(state);
+    }
 
-            // Create the vpn tunnel with android API
-            final VpnService.Builder builder = service.getBuilder();
-            builder.setSession(tunnel.getName());
-
-            for (final String excludedApplication : config.getInterface().getExcludedApplications())
-                builder.addDisallowedApplication(excludedApplication);
-
-            for (final String includedApplication : config.getInterface().getIncludedApplications())
-                builder.addAllowedApplication(includedApplication);
-
-            for (final InetNetwork addr : config.getInterface().getAddresses())
-                builder.addAddress(addr.getAddress(), addr.getMask());
-
-            for (final InetAddress addr : config.getInterface().getDnsServers())
-                builder.addDnsServer(addr.getHostAddress());
-
-            for (final String dnsSearchDomain : config.getInterface().getDnsSearchDomains())
-                builder.addSearchDomain(dnsSearchDomain);
-
-            boolean sawDefaultRoute = false;
-            for (final Peer peer : config.getPeers()) {
-                for (final InetNetwork addr : peer.getAllowedIps()) {
-                    if (addr.getMask() == 0)
-                        sawDefaultRoute = true;
-                    builder.addRoute(addr.getAddress(), addr.getMask());
+    private void activate(final Tunnel tunnel, final Config config, final VpnService service,
+                          final ControllerSession session, final Config effective) throws Exception {
+        dnsRetry: for (int i = 0; i < DNS_RESOLUTION_RETRIES; ++i) {
+            // Pre-resolve IPs so they're cached when building the userspace string
+            for (final Peer peer : effective.getPeers()) {
+                final InetEndpoint ep = peer.getEndpoint().orElse(null);
+                if (ep == null)
+                    continue;
+                if (ep.getResolved().orElse(null) == null) {
+                    if (i < DNS_RESOLUTION_RETRIES - 1) {
+                        Log.w(TAG, "DNS host \"" + ep.getHost() + "\" failed to resolve; trying again");
+                        Thread.sleep(1000);
+                        continue dnsRetry;
+                    } else
+                        throw new BackendException(Reason.DNS_RESOLUTION_FAILURE, ep.getHost());
                 }
             }
-
-            // "Kill-switch" semantics
-            if (!(sawDefaultRoute && config.getPeers().size() == 1)) {
-                builder.allowFamily(OsConstants.AF_INET);
-                builder.allowFamily(OsConstants.AF_INET6);
+            break;
+        }
+        // Build config
+        final String goConfig = effective.toAwgUserspaceString();
+        // Create the vpn tunnel with android API
+        final VpnService.Builder builder = service.getBuilder();
+        builder.setSession(tunnel.getName());
+        for (final String excludedApplication : config.getInterface().getExcludedApplications())
+            builder.addDisallowedApplication(excludedApplication);
+        for (final String includedApplication : config.getInterface().getIncludedApplications())
+            builder.addAllowedApplication(includedApplication);
+        for (final InetNetwork addr : config.getInterface().getAddresses())
+            builder.addAddress(addr.getAddress(), addr.getMask());
+        for (final InetAddress addr : config.getInterface().getDnsServers())
+            builder.addDnsServer(addr.getHostAddress());
+        for (final String dnsSearchDomain : config.getInterface().getDnsSearchDomains())
+            builder.addSearchDomain(dnsSearchDomain);
+        boolean sawDefaultRoute = false;
+        for (final Peer peer : config.getPeers()) {
+            for (final InetNetwork addr : peer.getAllowedIps()) {
+                if (addr.getMask() == 0)
+                    sawDefaultRoute = true;
+                builder.addRoute(addr.getAddress(), addr.getMask());
             }
-
-            builder.setMtu(config.getInterface().getMtu().orElse(1280));
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
-                builder.setMetered(false);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
-                service.setUnderlyingNetworks(null);
-
+        }
+        // "Kill-switch" semantics
+        if (!(sawDefaultRoute && config.getPeers().size() == 1)) {
+            builder.allowFamily(OsConstants.AF_INET);
+            builder.allowFamily(OsConstants.AF_INET6);
+        }
+        builder.setMtu(config.getInterface().getMtu().orElse(1280));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            builder.setMetered(false);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
+            service.setUnderlyingNetworks(null);
+        synchronized (lifecycle) {
+            if (service.destroyed)
+                throw new BackendException(Reason.UNABLE_TO_START_VPN);
             builder.setBlocking(true);
             try (final ParcelFileDescriptor tun = builder.establish()) {
                 if (tun == null)
@@ -429,24 +460,12 @@ public final class GoBackend implements Backend {
             service.protect(awgGetSocketV4(currentTunnelHandle));
             service.protect(awgGetSocketV6(currentTunnelHandle));
 
+            controller = session;
+            final int handle = currentTunnelHandle;
+            session.start((peer, numeric) -> awgUpdateEndpoint(handle, peer.getPublicKey().toHex(),
+                    numeric.toString()) == 0);
             launchStatusJob();
-        } else {
-            if (currentTunnelHandle == -1) {
-                Log.w(TAG, "Tunnel already down");
-                return;
-            }
-            stopStatusJob();
-            int handleToClose = currentTunnelHandle;
-            currentTunnel = null;
-            currentTunnelHandle = -1;
-            currentConfig = null;
-            awgTurnOff(handleToClose);
-            try {
-                vpnService.get(0, TimeUnit.NANOSECONDS).stopSelf();
-            } catch (final TimeoutException ignored) { }
         }
-
-        tunnel.onStateChange(state);
     }
 
     /**
@@ -490,7 +509,8 @@ public final class GoBackend implements Backend {
      * {@link android.net.VpnService} implementation for {@link GoBackend}
      */
     public static class VpnService extends android.net.VpnService {
-        @Nullable private GoBackend owner;
+        @Nullable private volatile GoBackend owner;
+        private volatile boolean destroyed;
 
         public Builder getBuilder() {
             return new Builder();
@@ -504,15 +524,20 @@ public final class GoBackend implements Backend {
 
         @Override
         public void onDestroy() {
+            destroyed = true;
             if (owner != null) {
-                final Tunnel tunnel = owner.currentTunnel;
-                if (tunnel != null) {
-                    if (owner.currentTunnelHandle != -1)
-                        awgTurnOff(owner.currentTunnelHandle);
-                    owner.currentTunnel = null;
-                    owner.currentTunnelHandle = -1;
-                    owner.currentConfig = null;
-                    tunnel.onStateChange(State.DOWN);
+                synchronized (owner.lifecycle) {
+                    owner.stopController();
+                    owner.stopStatusJob();
+                    final Tunnel tunnel = owner.currentTunnel;
+                    if (tunnel != null) {
+                        if (owner.currentTunnelHandle != -1)
+                            awgTurnOff(owner.currentTunnelHandle);
+                        owner.currentTunnel = null;
+                        owner.currentTunnelHandle = -1;
+                        owner.currentConfig = null;
+                        tunnel.onStateChange(State.DOWN);
+                    }
                 }
             }
             vpnService = vpnService.newIncompleteFuture();

@@ -17,6 +17,7 @@ import org.amnezia.awg.Application.Companion.getBackend
 import org.amnezia.awg.Application.Companion.getTunnelManager
 import org.amnezia.awg.BR
 import org.amnezia.awg.R
+import org.amnezia.awg.backend.AwgQuickBackend
 import org.amnezia.awg.backend.Statistics
 import org.amnezia.awg.backend.StatusCallback
 import org.amnezia.awg.backend.Tunnel
@@ -147,6 +148,19 @@ class TunnelManager(private val configStore: ConfigStore) : BaseObservable() {
                 lastUsedTunnel = tunnelMap[lastUsedName]
             haveLoaded = true
             restoreState(true)
+            // Kernel interfaces can survive the process that started polling.
+            val backend = getBackend()
+            if (backend is AwgQuickBackend) {
+                tunnelMap.filter { it.state == Tunnel.State.UP }.forEach { tunnel ->
+                    applicationScope.launch(Dispatchers.IO) {
+                        try {
+                            backend.resumePolling(tunnel, tunnel.getConfigAsync())
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Cannot restore controller polling: ${e.javaClass.simpleName}")
+                        }
+                    }
+                }
+            }
             tunnels.complete(tunnelMap)
         }
     }

@@ -14,6 +14,7 @@ import org.amnezia.awg.backend.Tunnel.State;
 import org.amnezia.awg.util.RootShell;
 import org.amnezia.awg.util.ToolsInstaller;
 import org.amnezia.awg.config.Config;
+import org.amnezia.awg.controller.ControllerSession;
 import org.amnezia.awg.crypto.Key;
 import org.amnezia.awg.util.NonNullForAll;
 
@@ -41,6 +42,8 @@ import androidx.annotation.Nullable;
 @NonNullForAll
 public final class AwgQuickBackend implements Backend {
     private static final String TAG = "AmneziaWG/AwgQuickBackend";
+    private final Context context;
+    private final Map<Tunnel, ControllerSession> sessions = new HashMap<>();
     private final File localTemporaryDir;
     private final RootShell rootShell;
     private final Map<Tunnel, Config> runningConfigs = new HashMap<>();
@@ -51,6 +54,7 @@ public final class AwgQuickBackend implements Backend {
     @Nullable private Tunnel currentTunnel;
 
     public AwgQuickBackend(final Context context, final RootShell rootShell, final ToolsInstaller toolsInstaller) {
+        this.context = context;
         localTemporaryDir = new File(context.getCacheDir(), "tmp");
         this.rootShell = rootShell;
         this.toolsInstaller = toolsInstaller;
@@ -216,11 +220,13 @@ public final class AwgQuickBackend implements Backend {
     }
 
     @Override
-    public State setState(final Tunnel tunnel, State state, @Nullable final Config config) throws Exception {
+    public synchronized State setState(final Tunnel tunnel, State state, @Nullable final Config config) throws Exception {
         final State originalState = getState(tunnel);
         final Config originalConfig = runningConfigs.get(tunnel);
         final Map<Tunnel, Config> runningConfigsSnapshot = new HashMap<>(runningConfigs);
 
+        if (originalState == State.DOWN)
+            stopPolling(tunnel);
         if (state == State.TOGGLE)
             state = originalState == State.UP ? State.DOWN : State.UP;
         if ((state == State.UP && originalState == State.UP && originalConfig != null && originalConfig == config) ||
@@ -274,19 +280,24 @@ public final class AwgQuickBackend implements Backend {
 
         Objects.requireNonNull(config, "Trying to set state up with a null config");
 
-        final File tempFile = new File(localTemporaryDir, tunnel.getName() + ".conf");
-        try (final FileOutputStream stream = new FileOutputStream(tempFile, false)) {
-            stream.write(config.toAwgQuickString().getBytes(StandardCharsets.UTF_8));
+        if (state == State.UP) {
+            final ControllerSession session = new ControllerSession(context, config);
+            try {
+                runQuick(tunnel, session.prepare(config), state);
+                startPolling(tunnel, session);
+            } catch (final Exception failure) {
+                session.close();
+                throw failure;
+            }
+        } else {
+            stopPolling(tunnel);
+            try {
+                runQuick(tunnel, config, state);
+            } catch (final Exception failure) {
+                resumePolling(tunnel, config);
+                throw failure;
+            }
         }
-        String command = String.format("awg-quick %s '%s'",
-                state.toString().toLowerCase(Locale.ENGLISH), tempFile.getAbsolutePath());
-        if (state == State.UP)
-            command = "cat /sys/module/amneziawg/version && " + command;
-        final int result = rootShell.run(null, command);
-        // noinspection ResultOfMethodCallIgnored
-        tempFile.delete();
-        if (result != 0)
-            throw new BackendException(Reason.AWG_QUICK_CONFIG_ERROR_CODE, result);
 
         if (state == State.UP) {
             runningConfigs.put(tunnel, config);
@@ -299,5 +310,42 @@ public final class AwgQuickBackend implements Backend {
         }
 
         tunnel.onStateChange(state);
+    }
+
+    private void stopPolling(final Tunnel tunnel) {
+        final ControllerSession session = sessions.remove(tunnel);
+        if (session != null)
+            session.close();
+    }
+
+    private void startPolling(final Tunnel tunnel, final ControllerSession session) {
+        sessions.put(tunnel, session);
+        session.start((peer, numeric) -> rootShell.run(null, String.format(
+                "awg set '%s' peer '%s' endpoint '%s'", tunnel.getName(),
+                peer.getPublicKey().toBase64(), numeric)) == 0);
+    }
+
+    public synchronized void resumePolling(final Tunnel tunnel, final Config config) {
+        if (!sessions.containsKey(tunnel) && config.getPeers().stream().anyMatch(p -> p.getController().isPresent())
+                && getState(tunnel) == State.UP) {
+            runningConfigs.put(tunnel, config);
+            startPolling(tunnel, new ControllerSession(context, config));
+        }
+    }
+
+    private void runQuick(final Tunnel tunnel, final Config config, final State state) throws Exception {
+        final File tempFile = new File(localTemporaryDir, tunnel.getName() + ".conf");
+        try (final FileOutputStream stream = new FileOutputStream(tempFile, false)) {
+            stream.write(config.toAwgQuickString(false).getBytes(StandardCharsets.UTF_8));
+        }
+        String command = String.format("awg-quick %s '%s'",
+                state.toString().toLowerCase(Locale.ENGLISH), tempFile.getAbsolutePath());
+        if (state == State.UP)
+            command = "cat /sys/module/amneziawg/version && " + command;
+        final int result = rootShell.run(null, command);
+        // noinspection ResultOfMethodCallIgnored
+        tempFile.delete();
+        if (result != 0)
+            throw new BackendException(Reason.AWG_QUICK_CONFIG_ERROR_CODE, result);
     }
 }

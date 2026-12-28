@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"runtime"
@@ -225,3 +226,25 @@ func awgVersion() *C.char {
 }
 
 func main() {}
+
+//export awgUpdateEndpoint
+func awgUpdateEndpoint(tunnelHandle int32, key, endpoint string) int32 {
+	handle, ok := tunnelHandles[tunnelHandle]
+	var pk device.NoisePublicKey
+	addr, err := netip.ParseAddrPort(endpoint)
+	if !ok || pk.FromHex(key) != nil || err != nil || addr.Port() == 0 || addr.Addr().Zone() != "" {
+		return -1
+	}
+	peer := handle.device.LookupPeer(pk)
+	if peer == nil {
+		return -1
+	}
+	settings := fmt.Sprintf("public_key=%s\nupdate_only=true\nendpoint=%s\n", key, addr)
+	if handle.device.IpcSet(settings) != nil {
+		return -1
+	}
+	// The other ingress has the same static key but no matching transport session.
+	peer.ExpireCurrentKeypairs()
+	peer.SendHandshakeInitiation(false)
+	return 0
+}
