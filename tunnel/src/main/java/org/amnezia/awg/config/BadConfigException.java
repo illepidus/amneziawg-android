@@ -70,6 +70,7 @@ public class BadConfigException extends Exception {
         ADDRESS("Address"),
         ALLOWED_IPS("AllowedIPs"),
         DNS("DNS"),
+        CONTROLLER("Controller"),
         ENDPOINT("Endpoint"),
         EXCLUDED_APPLICATIONS("ExcludedApplications"),
         INCLUDED_APPLICATIONS("IncludedApplications"),

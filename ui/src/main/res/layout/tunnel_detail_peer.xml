@@ -130,8 +130,8 @@
                 android:layout_height="wrap_content"
                 android:contentDescription="@string/endpoint"
                 android:nextFocusUp="@id/allowed_ips_text"
-                android:nextFocusDown="@id/persistent_keepalive_text"
-                android:nextFocusForward="@id/persistent_keepalive_text"
+                android:nextFocusDown="@id/controller_text"
+                android:nextFocusForward="@id/controller_text"
                 android:onClick="@{ClipboardUtils::copyTextView}"
                 android:text="@{item.endpoint}"
                 android:textAppearance="?attr/textAppearanceBodyLarge"
@@ -139,6 +139,33 @@
                 app:layout_constraintStart_toStartOf="parent"
                 app:layout_constraintTop_toBottomOf="@+id/endpoint_label"
                 tools:text="192.168.0.1:51820" />
+
+            <TextView
+                android:id="@+id/controller_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:labelFor="@+id/controller_text"
+                android:text="@string/controller"
+                android:visibility="@{!item.controller.isPresent() ? android.view.View.GONE : android.view.View.VISIBLE}"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toBottomOf="@+id/endpoint_text" />
+
+            <TextView
+                android:id="@+id/controller_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:contentDescription="@string/controller"
+                android:nextFocusUp="@id/endpoint_text"
+                android:nextFocusDown="@id/persistent_keepalive_text"
+                android:nextFocusForward="@id/persistent_keepalive_text"
+                android:onClick="@{ClipboardUtils::copyTextView}"
+                android:text="@{item.controller.orElse(``)}"
+                android:textAppearance="?attr/textAppearanceBodyLarge"
+                android:visibility="@{!item.controller.isPresent() ? android.view.View.GONE : android.view.View.VISIBLE}"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toBottomOf="@+id/controller_label"
+                tools:text="https://example.com/v1/config" />
 
             <TextView
                 android:id="@+id/persistent_keepalive_label"
@@ -149,14 +176,14 @@
                 android:text="@string/persistent_keepalive"
                 android:visibility="@{!item.persistentKeepalive.isPresent() ? android.view.View.GONE : android.view.View.VISIBLE}"
                 app:layout_constraintStart_toStartOf="parent"
-                app:layout_constraintTop_toBottomOf="@+id/endpoint_text" />
+                app:layout_constraintTop_toBottomOf="@+id/controller_text" />
 
             <TextView
                 android:id="@+id/persistent_keepalive_text"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:contentDescription="@string/persistent_keepalive"
-                android:nextFocusUp="@id/endpoint_text"
+                android:nextFocusUp="@id/controller_text"
                 android:nextFocusDown="@id/transfer_text"
                 android:nextFocusForward="@id/transfer_text"
                 android:onClick="@{ClipboardUtils::copyTextView}"

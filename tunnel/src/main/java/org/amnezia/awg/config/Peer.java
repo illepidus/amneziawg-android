@@ -12,6 +12,7 @@ import org.amnezia.awg.crypto.Key;
 import org.amnezia.awg.crypto.KeyFormatException;
 import org.amnezia.awg.util.NonNullForAll;
 
+import java.net.URI;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -31,6 +32,7 @@ import androidx.annotation.Nullable;
 @NonNullForAll
 public final class Peer {
     private final Set<InetNetwork> allowedIps;
+    private final Optional<String> controller;
     private final Optional<InetEndpoint> endpoint;
     private final Optional<String> persistentKeepalive;
     private final Optional<Key> preSharedKey;
@@ -39,6 +41,7 @@ public final class Peer {
     private Peer(final Builder builder) {
         // Defensively copy to ensure immutability even if the Builder is reused.
         allowedIps = Collections.unmodifiableSet(new LinkedHashSet<>(builder.allowedIps));
+        controller = builder.controller;
         endpoint = builder.endpoint;
         persistentKeepalive = builder.persistentKeepalive;
         preSharedKey = builder.preSharedKey;
@@ -63,6 +66,9 @@ public final class Peer {
                 case "allowedips":
                     builder.parseAllowedIPs(attribute.getValue());
                     break;
+                case "controller":
+                    builder.parseController(attribute.getValue());
+                    break;
                 case "endpoint":
                     builder.parseEndpoint(attribute.getValue());
                     break;
@@ -83,12 +89,26 @@ public final class Peer {
         return builder.build();
     }
 
+    public Optional<String> getController() {
+        return controller;
+    }
+
+    /** A transient native peer, without any controller metadata. */
+    public Peer withNativeEndpoint(final InetEndpoint address) {
+        final Builder builder = new Builder().addAllowedIps(allowedIps).setPublicKey(publicKey)
+                .setEndpoint(address);
+        builder.persistentKeepalive = persistentKeepalive;
+        builder.preSharedKey = preSharedKey;
+        return new Peer(builder);
+    }
+
     @Override
     public boolean equals(final Object obj) {
         if (!(obj instanceof Peer))
             return false;
         final Peer other = (Peer) obj;
         return allowedIps.equals(other.allowedIps)
+                && controller.equals(other.controller)
                 && endpoint.equals(other.endpoint)
                 && persistentKeepalive.equals(other.persistentKeepalive)
                 && preSharedKey.equals(other.preSharedKey)
@@ -146,6 +166,7 @@ public final class Peer {
     public int hashCode() {
         int hash = 1;
         hash = 31 * hash + allowedIps.hashCode();
+        hash = 31 * hash + controller.hashCode();
         hash = 31 * hash + endpoint.hashCode();
         hash = 31 * hash + persistentKeepalive.hashCode();
         hash = 31 * hash + preSharedKey.hashCode();
@@ -175,10 +196,16 @@ public final class Peer {
      * @return the {@code Peer} represented as a series of "Key = Value" lines
      */
     public String toAwgQuickString() {
+        return toAwgQuickString(true);
+    }
+
+    String toAwgQuickString(final boolean includeController) {
         final StringBuilder sb = new StringBuilder();
         if (!allowedIps.isEmpty())
             sb.append("AllowedIPs = ").append(Attribute.join(allowedIps)).append('\n');
         endpoint.ifPresent(ep -> sb.append("Endpoint = ").append(ep).append('\n'));
+        if (includeController)
+            controller.ifPresent(url -> sb.append("Controller = ").append(url).append('\n'));
         persistentKeepalive.ifPresent(pk -> sb.append("PersistentKeepalive = ").append(pk).append('\n'));
         preSharedKey.ifPresent(psk -> sb.append("PreSharedKey = ").append(psk.toBase64()).append('\n'));
         sb.append("PublicKey = ").append(publicKey.toBase64()).append('\n');
@@ -208,6 +235,7 @@ public final class Peer {
         // Defaults to an empty set.
         private final Set<InetNetwork> allowedIps = new LinkedHashSet<>();
         // Defaults to not present.
+        private Optional<String> controller = Optional.empty();
         private Optional<InetEndpoint> endpoint = Optional.empty();
         // Defaults to not present.
         private Optional<String> persistentKeepalive = Optional.empty();
@@ -230,6 +258,8 @@ public final class Peer {
             if (publicKey == null)
                 throw new BadConfigException(Section.PEER, Location.PUBLIC_KEY,
                         Reason.MISSING_ATTRIBUTE, null);
+            if (controller.isPresent() && !endpoint.isPresent())
+                throw new BadConfigException(Section.PEER, Location.ENDPOINT, Reason.MISSING_ATTRIBUTE, null);
             return new Peer(this);
         }
 
@@ -241,6 +271,21 @@ public final class Peer {
             } catch (final ParseException e) {
                 throw new BadConfigException(Section.PEER, Location.ALLOWED_IPS, e);
             }
+        }
+
+        public Builder parseController(final String url) throws BadConfigException {
+            try {
+                final URI uri = URI.create(url);
+                if ("https".equalsIgnoreCase(uri.getScheme()) && uri.getHost() != null
+                        && uri.getRawUserInfo() == null && uri.getRawFragment() == null
+                        && !uri.getRawAuthority().endsWith(":") && uri.getPort() != 0 && uri.getPort() <= 65535) {
+                    controller = Optional.of(url);
+                    return this;
+                }
+            } catch (final IllegalArgumentException ignored) {
+                // Keep potentially sensitive URL parameters out of errors.
+            }
+            throw new BadConfigException(Section.PEER, Location.CONTROLLER, Reason.INVALID_VALUE, null);
         }
 
         public Builder parseEndpoint(final String endpoint) throws BadConfigException {
