@@ -72,6 +72,14 @@ public final class InetEndpoint {
         return host.equals(other.host) && port == other.port;
     }
 
+    public boolean isResolved() {
+        return isResolved;
+    }
+
+    public InetEndpoint resolvedTo(final InetAddress address) {
+        return new InetEndpoint(address.getHostAddress(), true, port);
+    }
+
     public String getHost() {
         return host;
     }
