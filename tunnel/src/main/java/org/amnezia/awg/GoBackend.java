@@ -10,6 +10,8 @@ public class GoBackend {
 
     public static native int awgGetSocketV6(int handle);
 
+    public static native int awgUpdateEndpoint(int handle, String publicKey, String endpoint);
+
     public static native void awgTurnOff(int handle);
 
     public static native int awgTurnOn(String ifName, int tunFd, String settings);

@@ -69,3 +69,20 @@ JNIEXPORT jstring JNICALL Java_org_amnezia_awg_GoBackend_awgVersion(JNIEnv *env,
 	free(version);
 	return ret;
 }
+
+extern int awgUpdateEndpoint(int handle, struct go_string key, struct go_string endpoint);
+
+JNIEXPORT jint JNICALL Java_org_amnezia_awg_GoBackend_awgUpdateEndpoint(JNIEnv *env, jclass c, jint handle, jstring key, jstring endpoint)
+{
+	const char *k = (*env)->GetStringUTFChars(env, key, NULL);
+	if (!k)
+		return -1;
+	const char *ep = (*env)->GetStringUTFChars(env, endpoint, NULL);
+	int ret = -1;
+	if (ep) {
+		ret = awgUpdateEndpoint(handle, (struct go_string){k, strlen(k)}, (struct go_string){ep, strlen(ep)});
+		(*env)->ReleaseStringUTFChars(env, endpoint, ep);
+	}
+	(*env)->ReleaseStringUTFChars(env, key, k);
+	return ret;
+}
