@@ -38,13 +38,14 @@ public final class ControllerSession implements AutoCloseable {
     private volatile boolean closed;
 
     public ControllerSession(final Context context, final Config config) {
-        this(config, () -> new ControllerClient(context.getSystemService(ConnectivityManager.class)));
+        this(config, peer -> new ControllerClient(context.getSystemService(ConnectivityManager.class),
+                config.getInterface().getKeyPair().getPublicKey(), peer.getPreSharedKey()));
     }
 
-    ControllerSession(final Config config, final java.util.function.Supplier<Client> factory) {
+    ControllerSession(final Config config, final java.util.function.Function<Peer, Client> factory) {
         for (final Peer peer : config.getPeers()) {
             if (peer.getController().isPresent())
-                polls.put(peer, new Poll(peer, factory.get()));
+                polls.put(peer, new Poll(peer, factory.apply(peer)));
         }
         tasks = polls.isEmpty() ? null : new ScheduledThreadPoolExecutor(polls.size());
     }
