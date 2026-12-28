@@ -6,6 +6,7 @@ import android.net.NetworkCapabilities;
 import android.util.Log;
 
 import org.amnezia.awg.config.InetEndpoint;
+import org.amnezia.awg.crypto.Key;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -16,6 +17,7 @@ import java.net.Proxy;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -28,12 +30,16 @@ import javax.net.ssl.HttpsURLConnection;
 final class ControllerClient implements ControllerSession.Client {
     private static final int TIMEOUT = 3000;
     private final ConnectivityManager connectivity;
+    private final Key publicKey;
+    private final Optional<Key> psk;
     private final ExecutorService worker = new ThreadPoolExecutor(1, 1, 0,
             TimeUnit.MILLISECONDS, new SynchronousQueue<>());
     private volatile HttpsURLConnection active;
 
-    ControllerClient(final ConnectivityManager connectivity) {
+    ControllerClient(final ConnectivityManager connectivity, final Key publicKey, final Optional<Key> psk) {
         this.connectivity = connectivity;
+        this.publicKey = publicKey;
+        this.psk = psk;
     }
 
     // Take a fresh snapshot for each operation. No process binding or persistent callbacks.
@@ -95,6 +101,7 @@ final class ControllerClient implements ControllerSession.Client {
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(TIMEOUT);
             connection.setReadTimeout(TIMEOUT);
+            ControllerAuth.sign(connection, publicKey, psk, System.currentTimeMillis() / 1000L);
             final int status = connection.getResponseCode();
             if (status != 200) {
                 Log.w(ControllerSession.TAG, "HTTP " + status);

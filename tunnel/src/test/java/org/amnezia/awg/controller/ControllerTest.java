@@ -60,7 +60,7 @@ public class ControllerTest {
 
     @Test public void ordinaryProfilesBypassController() throws Exception {
         Config config = plain();
-        try (ControllerSession session = new ControllerSession(config, () -> {
+        try (ControllerSession session = new ControllerSession(config, ignored -> {
             throw new AssertionError();
         })) {
             assertSame(config, session.prepare(config));
@@ -112,7 +112,7 @@ public class ControllerTest {
         Config both = new Config.Builder().setInterface(source.getInterface()).addPeers(source.getPeers()).addPeer(other).build();
         Fake fake = new Fake();
         fake.reply = response(OTHER, 5000);
-        try (ControllerSession session = new ControllerSession(both, () -> fake)) {
+        try (ControllerSession session = new ControllerSession(both, ignored -> fake)) {
             Config effective = session.prepare(both);
             assertEquals(OTHER, effective.getPeers().get(0).getEndpoint().get().toString());
             assertSame(other, effective.getPeers().get(1));
@@ -126,7 +126,7 @@ public class ControllerTest {
         Config config = managed();
         List<String> changes = new ArrayList<>();
         ControllerSession.Updater updater = (peer, address) -> changes.add(address.toString());
-        try (ControllerSession session = new ControllerSession(config, () -> fake)) {
+        try (ControllerSession session = new ControllerSession(config, ignored -> fake)) {
             ControllerSession.Poll poll = session.new Poll(config.getPeers().get(0), fake);
             assertEquals(ORIGINAL, poll.initial().toString());
             assertEquals(15000, poll.interval);
@@ -169,7 +169,7 @@ public class ControllerTest {
                 return response(OTHER, 5000);
             }
         };
-        ControllerSession session = new ControllerSession(managed(), () -> fake);
+        ControllerSession session = new ControllerSession(managed(), ignored -> fake);
         try {
             session.start((peer, ep) -> updates.incrementAndGet() > 0);
             assertTrue(started.await(2, TimeUnit.SECONDS));
